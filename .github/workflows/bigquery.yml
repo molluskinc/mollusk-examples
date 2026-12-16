@@ -1,0 +1,26 @@
+name: bigquery
+
+on:
+  push:
+    branches: [main]
+    paths: ["bigquery/**", ".github/workflows/bigquery.yml"]
+  pull_request:
+    paths: ["bigquery/**", ".github/workflows/bigquery.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: bigquery
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest ruff
+      - run: ruff check . && ruff format --check .
+      - run: python -m pytest tests

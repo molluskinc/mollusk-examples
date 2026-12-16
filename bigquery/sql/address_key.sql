@@ -1,0 +1,13 @@
+-- The address_key that geocode_bigquery.py writes to the results table: an MD5 of the address parts, trimmed
+-- and upper-cased, in the order address | street | city | state | zip, with '' for a part you do not use.
+-- Use the exact same expression to join (02_join_results.sql). Example for a single address column:
+--
+--   TO_HEX(MD5(CONCAT(UPPER(TRIM(IFNULL(CAST(full_address AS STRING), ''))), '|', '', '|', '', '|', '', '|', '')))
+--
+-- and for street, city, state and zip columns:
+--
+--   TO_HEX(MD5(CONCAT('', '|',
+--     UPPER(TRIM(IFNULL(CAST(street AS STRING), ''))), '|',
+--     UPPER(TRIM(IFNULL(CAST(city   AS STRING), ''))), '|',
+--     UPPER(TRIM(IFNULL(CAST(state  AS STRING), ''))), '|',
+--     UPPER(TRIM(IFNULL(CAST(zip    AS STRING), ''))))))
