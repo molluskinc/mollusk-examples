@@ -17,8 +17,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        example: [anthropic-tool-use, langchain]
-        python: ["3.10", "3.13"]
+        include:
+          - { example: anthropic-tool-use, python: "3.10" }
+          - { example: anthropic-tool-use, python: "3.13" }
+          - { example: langchain, python: "3.11" } # langchain-core 1.8+ needs 3.11
+          - { example: langchain, python: "3.13" }
     defaults:
       run:
         working-directory: agents/${{ matrix.example }}

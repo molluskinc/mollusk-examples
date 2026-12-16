@@ -20,7 +20,7 @@ LangChain chat model; nothing else changes.
 
 ## Run it
 
-Python 3.10 or newer.
+Python 3.11 or newer (langchain-core 1.8 and later need it).
 
 ```sh
 cd agents/langchain
