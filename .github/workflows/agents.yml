@@ -1,0 +1,65 @@
+name: agents
+
+on:
+  push:
+    branches: [main]
+    paths: ["agents/**", "catalog/**", ".github/workflows/agents.yml"]
+  pull_request:
+    paths: ["agents/**", "catalog/**", ".github/workflows/agents.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  python-example:
+    name: ${{ matrix.example }} (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        example: [anthropic-tool-use, langchain]
+        python: ["3.10", "3.13"]
+    defaults:
+      run:
+        working-directory: agents/${{ matrix.example }}
+    env:
+      # mock mode only: no keys in CI
+      ANTHROPIC_API_KEY: ""
+      MOLLUSK_API_KEY: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check . && ruff format --check .
+      - run: python -m pytest tests
+      - run: python agent.py --mock
+
+  mcp-claude-code:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: agents/mcp-claude-code
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest==9.2.0 ruff==0.17.7
+      - run: ruff check . && ruff format --check .
+      - run: python -m pytest tests
+
+  catalog:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: catalog
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest==9.2.0 ruff==0.17.7
+      - run: ruff check . && ruff format --check .
+      - run: python -m pytest tests
