@@ -1,0 +1,21 @@
+name: r-tidygeocoder
+
+on:
+  push:
+    branches: [main]
+    paths: ["r-tidygeocoder/**", ".github/workflows/r-tidygeocoder.yml"]
+  pull_request:
+    paths: ["r-tidygeocoder/**", ".github/workflows/r-tidygeocoder.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: patch applies, R CMD check
+    runs-on: ubuntu-24.04
+    container: rocker/r2u:jammy
+    steps:
+      - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends git ca-certificates
+      - uses: actions/checkout@v4
+      - run: RUN_IN_R=1 ./r-tidygeocoder/test.sh

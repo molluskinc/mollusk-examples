@@ -1,0 +1,68 @@
+From 106e8a5910049ea9c4a4bec93e8377a0ed5334a7 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 16 Dec 2026 17:42:05 +0000
+Subject: [PATCH 2/2] fix(fetchadapter): merge custom headers into POST request
+ headers
+
+A headers option on the geocoder replaced the headers a provider sets on
+a POST (content-type, authorization) instead of adding to them.
+---
+ lib/httpadapter/fetchadapter.js       |  6 ++++++
+ test/httpadapter/fetchadapter.test.js | 28 +++++++++++++++++++++++++++
+ 2 files changed, 34 insertions(+)
+ create mode 100644 test/httpadapter/fetchadapter.test.js
+
+diff --git a/lib/httpadapter/fetchadapter.js b/lib/httpadapter/fetchadapter.js
+index 6085439..47162e8 100644
+--- a/lib/httpadapter/fetchadapter.js
++++ b/lib/httpadapter/fetchadapter.js
+@@ -73,6 +73,12 @@ class FetchAdapter {
+         if (!v) {
+           continue;
+         }
++        if (k === 'headers') {
++          // Add the custom headers to the request's own (content-type,
++          // authorization, ...) instead of replacing them.
++          options.headers = Object.assign({}, options.headers, v);
++          continue;
++        }
+         options[k] = v;
+       }
+     }
+diff --git a/test/httpadapter/fetchadapter.test.js b/test/httpadapter/fetchadapter.test.js
+new file mode 100644
+index 0000000..797290b
+--- /dev/null
++++ b/test/httpadapter/fetchadapter.test.js
+@@ -0,0 +1,28 @@
++const chai = require('chai');
++chai.should();
++
++const FetchAdapter = require('../../lib/httpadapter/fetchadapter.js');
++
++describe('FetchAdapter', () => {
++  describe('#post', () => {
++    test('custom headers are added to the request headers, not put in their place', async () => {
++      let seen;
++      const adapter = new FetchAdapter({
++        headers: { 'x-custom': '1', 'user-agent': 'my-app' },
++        fetch: (url, init) => {
++          seen = init;
++          return Promise.resolve({ status: 200 });
++        }
++      });
++
++      await adapter.post('https://example.com/x', {}, { headers: { authorization: 'Bearer k', 'content-type': 'application/json' }, body: '{}' });
++
++      seen.headers.should.deep.equal({
++        authorization: 'Bearer k',
++        'content-type': 'application/json',
++        'user-agent': 'my-app',
++        'x-custom': '1'
++      });
++    });
++  });
++});
+-- 
+2.43.0
+

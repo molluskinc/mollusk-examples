@@ -1,0 +1,22 @@
+name: node-geocoder
+
+on:
+  push:
+    branches: [main]
+    paths: ["node-geocoder/**", ".github/workflows/node-geocoder.yml"]
+  pull_request:
+    paths: ["node-geocoder/**", ".github/workflows/node-geocoder.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  patch:
+    name: patch applies, upstream tests and lint pass
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: ./node-geocoder/test.sh

@@ -1,0 +1,861 @@
+From 1ba4643242832ccf7c96c16e95888e73974fa614 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 16 Dec 2026 17:55:53 +0000
+Subject: [PATCH] Add the Mollusk Geocoder service (method = "mollusk")
+
+- Forward and reverse geocoding of US addresses, single and batch
+  (POST /v1/geocode/bulk and /v1/reverse/bulk, 1,000 a call, paced by
+  the key's rate; 429 and 5xx wait Retry-After).
+- The API key (MOLLUSK_API_KEY) is sent in the Authorization header,
+  never in the URL: query_api() moves it out of the query for this method.
+- Reference datasets, documentation and tests (no HTTP queries; httr is
+  replaced with local stand-ins).
+---
+ NEWS.md                            |   6 +
+ R/api_url.R                        |   9 +-
+ R/batch_geocoding.R                |  32 ++++++
+ R/geo.R                            |   3 +-
+ R/global_variables.R               |   3 +-
+ R/query_factory.R                  |  82 ++++++++++++++
+ R/results_processing.R             |  75 ++++++++++++-
+ R/reverse_batch_geocoding.R        |  35 ++++++
+ R/reverse_geo.R                    |   5 +-
+ data-raw/api_parameter_reference.R |  13 +++
+ data-raw/api_references.R          |   4 +
+ data/api_info_reference.rda        | Bin 1025 -> 1067 bytes
+ data/api_key_reference.rda         | Bin 353 -> 370 bytes
+ data/api_parameter_reference.rda   | Bin 739 -> 789 bytes
+ data/batch_limit_reference.rda     | Bin 271 -> 275 bytes
+ data/min_time_reference.rda        | Bin 404 -> 416 bytes
+ man/api_parameter_reference.Rd     |   1 +
+ man/geo.Rd                         |   1 +
+ man/min_time_reference.Rd          |   1 +
+ man/reverse_geo.Rd                 |   1 +
+ tests/testthat/test-mollusk.R      | 174 +++++++++++++++++++++++++++++
+ 21 files changed, 435 insertions(+), 10 deletions(-)
+ create mode 100644 tests/testthat/test-mollusk.R
+
+diff --git a/NEWS.md b/NEWS.md
+index 767cfb5..024ac5c 100644
+--- a/NEWS.md
++++ b/NEWS.md
+@@ -1,3 +1,9 @@
++# tidygeocoder (development version)
++
++### New Features
++
++- Added support for the [Mollusk Geocoder](https://geocoder.mollusk.io/) service (`method = "mollusk"`, United States only), including batch geocoding and batch reverse geocoding. The API key is read from the `MOLLUSK_API_KEY` environmental variable and is sent in the `Authorization` header rather than in the URL.
++
+ # tidygeocoder 1.0.6
+ 
+ ### Bug Fixes and Enhancements
+diff --git a/R/api_url.R b/R/api_url.R
+index 6b7de22..cfd518a 100644
+--- a/R/api_url.R
++++ b/R/api_url.R
+@@ -26,7 +26,8 @@ get_api_url <- function(method,
+     "mapquest" = get_mapquest_url(mapquest_open, reverse = reverse),
+     "bing" = get_bing_url(),
+     "arcgis" = get_arcgis_url(reverse = reverse),
+-    "geoapify" = get_geoapify_url(reverse = reverse)
++    "geoapify" = get_geoapify_url(reverse = reverse),
++    "mollusk" = get_mollusk_url(reverse = reverse)
+   )
+ 
+   if (length(api_url) == 0) stop("API URL not found", call. = FALSE)
+@@ -107,3 +108,9 @@ get_geoapify_url <- function(reverse = FALSE) {
+   endpoint <- if (reverse) "reverse" else "search"
+   return(paste0("https://api.geoapify.com/v1/geocode/", endpoint))
+ }
++
++get_mollusk_url <- function(reverse = FALSE, batch = FALSE) {
++  endpoint <- if (reverse == TRUE) "reverse" else "geocode"
++  if (batch == TRUE) endpoint <- paste0(endpoint, "/bulk")
++  return(paste0("https://geocoder.mollusk.io/v1/", endpoint))
++}
+diff --git a/R/batch_geocoding.R b/R/batch_geocoding.R
+index 2d8a7d3..b47d52b 100644
+--- a/R/batch_geocoding.R
++++ b/R/batch_geocoding.R
+@@ -810,3 +810,35 @@ batch_bing <- function(unique_addresses, lat = "lat", long = "long", timeout = 2
+     return(cbind(results[c(lat, long)], results[!names(results) %in% c(lat, long)]))
+   }
+ }
++
++
++# Batch geocoding with Mollusk Geocoder (US only)
++# ... are arguments passed from the geo() function
++# https://geocoder.mollusk.io/docs (POST /v1/geocode/bulk, 1,000 addresses a call)
++# custom_query fields are added to every address (ex. list(state = "TX"))
++batch_mollusk <- function(unique_addresses, lat = "lat", long = "long", timeout = 20,
++                          full_results = FALSE, custom_query = list(), verbose = FALSE, api_url = NULL, ...) {
++  method <- "mollusk"
++  # limit the dataframe to legitimate arguments
++  address_df <- unique_addresses[names(unique_addresses) %in% get_generic_parameters(method, address_only = TRUE)]
++
++  # rename columns to match API parameters (ie. postalcode -> zip)
++  api_ref <- tidygeocoder::api_parameter_reference
++  names(address_df) <- vapply(names(address_df), function(param_name) {
++    api_ref[which((api_ref$method == method) & (api_ref$generic_name == param_name)), "api_name"][[1]]
++  }, character(1), USE.NAMES = FALSE)
++
++  # one named list per address, without blank parts
++  items <- lapply(seq_len(nrow(address_df)), function(i) {
++    parts <- lapply(as.list(address_df[i, , drop = FALSE]), function(x) as.character(x[[1]]))
++    parts <- parts[!vapply(parts, function(x) is.na(x) || x == "", logical(1))]
++    c(list(id = i - 1), parts, custom_query)
++  })
++
++  if (is.null(api_url)) api_url <- get_mollusk_url(reverse = FALSE, batch = TRUE)
++  if (verbose == TRUE) message(paste0("Querying API URL: ", api_url))
++
++  answers <- mollusk_bulk_query(api_url, "addresses", items, timeout = timeout, verbose = verbose)
++
++  mollusk_results_tibble(answers, c(lat, long), full_results)
++}
+diff --git a/R/geo.R b/R/geo.R
+index 3293756..5d732c8 100644
+--- a/R/geo.R
++++ b/R/geo.R
+@@ -8,7 +8,8 @@ batch_func_map <- list(
+   here = batch_here,
+   tomtom = batch_tomtom,
+   mapquest = batch_mapquest,
+-  bing = batch_bing
++  bing = batch_bing,
++  mollusk = batch_mollusk
+ )
+ 
+ # call geo function with progress bar
+diff --git a/R/global_variables.R b/R/global_variables.R
+index 2506020..3a10ae0 100644
+--- a/R/global_variables.R
++++ b/R/global_variables.R
+@@ -17,7 +17,8 @@ pkg.globals$limit_passthru_methods <- c("census", "google")
+ # For services that don't offer global coverage, specify geographic limitations
+ pkg.globals$geographic_limitations <- list(
+   "census" = "United States",
+-  "geocodio" = "United States and Canada"
++  "geocodio" = "United States and Canada",
++  "mollusk" = "United States"
+ )
+ 
+ # these methods do not support reverse geocoding
+diff --git a/R/query_factory.R b/R/query_factory.R
+index 86e33b9..f46574d 100644
+--- a/R/query_factory.R
++++ b/R/query_factory.R
+@@ -184,6 +184,18 @@ get_api_query <- function(method, generic_parameters = list(), custom_parameters
+ #' @export
+ query_api <- function(api_url, query_parameters, mode = "single",
+                       batch_file = NULL, input_list = NULL, content_encoding = "UTF-8", timeout = 20, method = "") {
++  # Mollusk: the API key goes in the Authorization header, never in the URL
++  if (method == "mollusk" && "mollusk_api_key" %in% names(query_parameters)) {
++    headers <- mollusk_headers(query_parameters[["mollusk_api_key"]])
++    query_parameters[["mollusk_api_key"]] <- NULL
++    response <- httr::GET(api_url, query = query_parameters, headers)
++    httr::warn_for_status(response)
++    return(list(
++      content = httr::content(response, as = "text", encoding = content_encoding),
++      status = httr::status_code(response)
++    ))
++  }
++
+   response <- switch(mode,
+     "single" = httr::GET(api_url, query = query_parameters),
+     "list" = httr::POST(api_url,
+@@ -295,3 +307,73 @@ add_common_generic_parameters <- function(generic_query, method, no_query, limit
+ 
+   return(generic_query)
+ }
++
++
++# Mollusk Geocoder ---------------------------------------------------------------
++
++# The Authorization header for Mollusk (the key is never put in the URL)
++mollusk_headers <- function(api_key) {
++  httr::add_headers(Authorization = paste("Bearer", api_key))
++}
++
++# POST items to a Mollusk bulk endpoint, 1,000 a call. Returns one parsed
++# result (a list) per item, NULL for items that were not answered.
++# - n items spend n of the key's calls a second (X-RateLimit-Limit): wait n / rate
++#   seconds between calls so the key is not made to wait
++# - 429 and 5xx: wait Retry-After (or 2 s) and send again, up to 3 times
++# - items not answered in time (not_answered, internal) are sent once more
++mollusk_bulk_query <- function(api_url, field, items, timeout = 20, verbose = FALSE,
++                               body_extra = list(), chunk_size = 1000, retry_items = TRUE) {
++  api_key <- get_key("mollusk")
++  results <- vector("list", length(items))
++  starts <- seq(1, length(items), by = chunk_size)
++  retry <- integer(0)
++
++  for (start in starts) {
++    idx <- start:min(start + chunk_size - 1, length(items))
++    body <- c(body_extra, stats::setNames(list(unname(items[idx])), field))
++    tries <- 0
++    repeat {
++      response <- httr::POST(api_url, mollusk_headers(api_key),
++        body = body, encode = "json", httr::timeout(60 * timeout)
++      )
++      status <- httr::status_code(response)
++      if (verbose == TRUE) message(paste0("HTTP Status Code: ", as.character(status)))
++      if ((status == 429 || status >= 500) && tries < 3) {
++        tries <- tries + 1
++        wait <- suppressWarnings(as.numeric(httr::headers(response)[["retry-after"]]))
++        if (length(wait) == 0 || is.na(wait)) wait <- 2
++        if (verbose == TRUE) message(paste0("Waiting ", wait, " seconds"))
++        Sys.sleep(wait)
++        next
++      }
++      break
++    }
++    content <- httr::content(response, as = "text", encoding = "UTF-8")
++    if (status != 200) {
++      extract_errors_from_results("mollusk", content, verbose)
++      break # the remaining items stay NA
++    }
++    parsed <- jsonlite::fromJSON(content, simplifyVector = FALSE)
++    for (r in parsed$results) {
++      position <- idx[r$index + 1]
++      if (is.null(r$error)) {
++        results[[position]] <- r
++      } else if (r$error$code %in% c("not_answered", "internal")) {
++        retry <- c(retry, position)
++      }
++    }
++    rate <- suppressWarnings(as.numeric(httr::headers(response)[["x-ratelimit-limit"]]))
++    if (start != utils::tail(starts, 1) && length(rate) == 1 && !is.na(rate) && rate > 0) {
++      Sys.sleep(length(idx) / rate)
++    }
++  }
++
++  if (retry_items && length(retry) > 0) {
++    again <- mollusk_bulk_query(api_url, field, items[retry], timeout, verbose, body_extra, chunk_size, FALSE)
++    for (k in seq_along(retry)) {
++      if (!is.null(again[[k]])) results[[retry[k]]] <- again[[k]]
++    }
++  }
++  return(results)
++}
+diff --git a/R/results_processing.R b/R/results_processing.R
+index 15ed554..29bf59e 100644
+--- a/R/results_processing.R
++++ b/R/results_processing.R
+@@ -46,7 +46,8 @@ extract_results <- function(method, response, full_results = TRUE, flatten = TRU
+     "geoapify" = data.frame(
+       lat = response$features$geometry$coordinates[[1]][2],
+       lon = response$features$geometry$coordinates[[1]][1]
+-    ) # geoapify returns GeoJSON
++    ), # geoapify returns GeoJSON
++    "mollusk" = mollusk_lat_lng(response$result)
+   )
+ 
+   # Return NA if data is not empty or not valid (cannot be turned into a dataframe)
+@@ -94,7 +95,8 @@ extract_results <- function(method, response, full_results = TRUE, flatten = TRU
+           tibble::as_tibble(c(bbox = list(
+             if (is.null(response$features$bbox)) list(NA_real_) else response$features$bbox
+           )))
+-        )
++        ),
++      "mollusk" = mollusk_answer_tibble(response$result, drop = c("lat", "lon"))
+     ))
+ 
+     # Formatted address for mapquest
+@@ -174,7 +176,8 @@ extract_reverse_results <- function(method, response, full_results = TRUE, flatt
+     ),
+     "bing" = response$resourceSets$resources[[1]]["name"],
+     "arcgis" = response$address["LongLabel"],
+-    "geoapify" = response$features$properties["formatted"]
++    "geoapify" = response$features$properties["formatted"],
++    "mollusk" = mollusk_reverse_address(response$result)
+   )
+ 
+   # Return NA if data is empty or not valid (cannot be turned into a dataframe)
+@@ -205,7 +208,8 @@ extract_reverse_results <- function(method, response, full_results = TRUE, flatt
+       "mapquest" = response$results$locations[[1]],
+       "bing" = response$resourceSets$resources[[1]][names(response$resourceSets$resources[[1]]) != "name"],
+       "arcgis" = response$address[names(response$address) != "LongLabel"],
+-      "geoapify" = response$features$properties[names(response$features$properties) != "formatted"]
++      "geoapify" = response$features$properties[names(response$features$properties) != "formatted"],
++      "mollusk" = mollusk_answer_tibble(response$result, drop = "address.formatted")
+     ))
+ 
+ 
+@@ -283,6 +287,67 @@ extract_errors_from_results <- function(method, response, verbose) {
+       if ("errorDetails" %in% names(raw_results)) message(paste0("Error: ", raw_results$errorDetails, collapse = "\n"))
+     } else if (method == "arcgis") {
+       if ("error" %in% names(raw_results)) message(paste0("Error: ", raw_results$error$message, collapse = "\n"))
+-    } else if (method == "geoapify") message("Error: ", paste(raw_results$error, raw_results$message, sep = ", "))
++    } else if (method == "geoapify") {
++      message("Error: ", paste(raw_results$error, raw_results$message, sep = ", "))
++    } else if ((method == "mollusk") && ("error" %in% names(raw_results))) {
++      message(paste0("Error: ", raw_results$error$code, ": ", raw_results$error$message))
++    }
++  }
++}
++
++
++# Mollusk Geocoder ---------------------------------------------------------------
++
++# lat/long of an answer as a one-row dataframe, or NULL when the answer has no point
++# (NO_MATCH, AMBIGUOUS, UNSUPPORTED, BAD_ADDRESS or an item error)
++mollusk_lat_lng <- function(answer) {
++  if (is.null(answer) || is.null(answer$lat) || is.null(answer$lon) ||
++    !isTRUE(answer$code %in% c("OK", "APPROXIMATE"))) {
++    return(NULL)
++  }
++  data.frame(lat = as.numeric(answer$lat), lon = as.numeric(answer$lon))
++}
++
++# the address of a reverse answer as a one-column dataframe, or NULL
++mollusk_reverse_address <- function(answer) {
++  if (is.null(answer) || !isTRUE(answer$code %in% c("OK", "APPROXIMATE")) ||
++    is.null(answer$address) || is.null(answer$address$formatted)) {
++    return(NULL)
+   }
++  data.frame(address = answer$address$formatted, stringsAsFactors = FALSE)
++}
++
++# One answer as a one-row tibble: scalars as columns, the address parts as
++# address.<part>, and notes, corrections, candidates and error as list columns
++mollusk_answer_tibble <- function(answer, drop = character(0)) {
++  out <- list()
++  for (name in names(answer)) {
++    value <- answer[[name]]
++    if (name == "address" && is.list(value) && !is.data.frame(value)) {
++      for (part in names(value)) out[[paste0("address.", part)]] <- value[[part]]
++    } else if (is.atomic(value) && length(value) == 1 && !name %in% c("notes", "corrections", "candidates")) {
++      out[[name]] <- value
++    } else {
++      out[[name]] <- list(value)
++    }
++  }
++  out <- out[!names(out) %in% drop]
++  if (length(out) == 0) {
++    return(tibble::tibble(.rows = 1))
++  }
++  tibble::as_tibble(out)
++}
++
++# Results of a Mollusk bulk call (a list of answers, NULL when not answered) as a tibble
++mollusk_results_tibble <- function(answers, coord_names, full_results) {
++  dplyr::bind_rows(lapply(answers, function(answer) {
++    coords <- mollusk_lat_lng(answer)
++    if (is.null(coords)) coords <- data.frame(lat = NA_real_, lon = NA_real_)
++    names(coords) <- coord_names
++    coords <- tibble::as_tibble(coords)
++    if (full_results == FALSE || is.null(answer)) {
++      return(coords)
++    }
++    dplyr::bind_cols(coords, mollusk_answer_tibble(answer, drop = c("lat", "lon", "index", "id")))
++  }))
+ }
+diff --git a/R/reverse_batch_geocoding.R b/R/reverse_batch_geocoding.R
+index 779b336..09066ce 100644
+--- a/R/reverse_batch_geocoding.R
++++ b/R/reverse_batch_geocoding.R
+@@ -690,3 +690,38 @@ reverse_batch_bing <- function(lat, long, address = "address", timeout = 20, ful
+     return(cbind(results[address], results[!names(results) %in% c(address)]))
+   }
+ }
++
++
++# Reverse batch geocoding with Mollusk Geocoder (US only)
++# POST /v1/reverse/bulk, 1,000 points a call
++# custom_query fields go at the top of the request (ex. list(inside_parcel = TRUE))
++reverse_batch_mollusk <- function(lat, long, address = "address", timeout = 20, full_results = FALSE,
++                                  custom_query = list(), verbose = FALSE, api_url = NULL, ...) {
++  if (is.null(api_url)) api_url <- get_mollusk_url(reverse = TRUE, batch = TRUE)
++  if (verbose == TRUE) message(paste0("Querying API URL: ", api_url))
++
++  items <- lapply(seq_along(lat), function(i) {
++    list(id = i - 1, lat = as.numeric(lat[[i]]), lon = as.numeric(long[[i]]))
++  })
++
++  answers <- mollusk_bulk_query(api_url, "points", items,
++    timeout = timeout, verbose = verbose,
++    body_extra = custom_query
++  )
++
++  results <- dplyr::bind_rows(lapply(answers, function(answer) {
++    found <- mollusk_reverse_address(answer)
++    first <- tibble::tibble(address = if (is.null(found)) NA_character_ else found[[1]])
++    names(first) <- address
++    if (full_results == FALSE || is.null(answer)) {
++      return(first)
++    }
++    dplyr::bind_cols(first, mollusk_answer_tibble(answer, drop = c("address.formatted", "index", "id")))
++  }))
++
++  # add prefix to variable names that likely could be in our input dataset
++  for (var in c("lat", "lon", "long", "latitude", "longitude")) {
++    if (var %in% names(results)) names(results)[names(results) == var] <- paste0("mollusk_", var)
++  }
++  return(results)
++}
+diff --git a/R/reverse_geo.R b/R/reverse_geo.R
+index fd4893e..1f367cb 100644
+--- a/R/reverse_geo.R
++++ b/R/reverse_geo.R
+@@ -7,7 +7,8 @@ reverse_batch_func_map <- list(
+   here = reverse_batch_here,
+   tomtom = reverse_batch_tomtom,
+   mapquest = reverse_batch_mapquest,
+-  bing = reverse_batch_bing
++  bing = reverse_batch_bing,
++  mollusk = reverse_batch_mollusk
+ )
+ 
+ # call geo function with progress bar
+@@ -21,7 +22,7 @@ progress_reverse_geo <- function(pb = NULL, ...) {
+ # method. Parameters are placed into the 'custom_query' variable which is a named list
+ # that is passed directly to the API service.
+ get_coord_parameters <- function(custom_query, method, lat, long) {
+-  if (method %in% c("osm", "iq", "geoapify")) {
++  if (method %in% c("osm", "iq", "geoapify", "mollusk")) {
+     custom_query[["lat"]] <- lat
+     custom_query[["lon"]] <- long
+   } else if (method %in% c("geocodio", "opencage")) {
+diff --git a/data-raw/api_parameter_reference.R b/data-raw/api_parameter_reference.R
+index f144180..bf515f9 100644
+--- a/data-raw/api_parameter_reference.R
++++ b/data-raw/api_parameter_reference.R
+@@ -142,6 +142,19 @@ api_parameter_reference <- tibble::tribble(
+   "geoapify", "postalcode", "postcode", NA, FALSE,
+   "geoapify", "country", "country", NA, FALSE,
+   "geoapify", "limit", "limit", "1", FALSE,
++
++  ########################### mollusk #################################
++  # Mollusk Geocoder (US only) takes the API key only in the Authorization
++  # header: query_api() moves mollusk_api_key out of the query into the header.
++  # There is no limit parameter (one answer per address).
++
++  "mollusk", "api_key", "mollusk_api_key", NA, TRUE,
++  "mollusk", "address", "address", NA, FALSE,
++  "mollusk", "street", "street", NA, FALSE,
++  "mollusk", "city", "city", NA, FALSE,
++  "mollusk", "county", "county", NA, FALSE,
++  "mollusk", "state", "state", NA, FALSE,
++  "mollusk", "postalcode", "zip", NA, FALSE,
+ )
+ 
+ usethis::use_data(api_parameter_reference, overwrite = TRUE)
+diff --git a/data-raw/api_references.R b/data-raw/api_references.R
+index 8c59d50..978cdcc 100644
+--- a/data-raw/api_references.R
++++ b/data-raw/api_references.R
+@@ -8,6 +8,7 @@ batch_limit_reference <- tibble::tribble(
+   "here", 1e6,
+   "mapquest", 100,
+   "bing", 50,
++  "mollusk", 1e4,
+ )
+ 
+ ### Minimum number of seconds required per query for each service
+@@ -26,6 +27,7 @@ min_time_reference <- tibble::tribble(
+   "tomtom", 1 / 5, "5 queries per second (free tier)",
+   "here", 1 / 5, "5 queries per second (free tier)",
+   "geoapify", 1 / 5, "5 queries per second (free tier)",
++  "mollusk", 1 / 10, "10 queries per second (free tier)",
+ )
+ 
+ 
+@@ -43,6 +45,7 @@ api_key_reference <- tibble::tribble(
+   "mapquest",  "MAPQUEST_API_KEY",
+   "bing",      "BINGMAPS_API_KEY",
+   "geoapify",  "GEOAPIFY_KEY",
++  "mollusk",  "MOLLUSK_API_KEY",
+ )
+ 
+ 
+@@ -61,6 +64,7 @@ api_info_reference <- tibble::tribble(
+   "mapquest", "MapQuest", "https://developer.mapquest.com/documentation/api/geocoding", "https://developer.mapquest.com/documentation/api/geocoding", "https://developer.mapquest.com/plans/",
+   "bing", "Bing", "https://learn.microsoft.com/en-us/bingmaps/rest-services/locations/", "https://learn.microsoft.com/en-us/bingmaps/rest-services/locations/", "https://learn.microsoft.com/en-us/bingmaps/spatial-data-services/geocode-and-data-source-limits",
+   "geoapify", "Geoapify", "https://www.geoapify.com/geocoding-api", "https://apidocs.geoapify.com/docs/geocoding/api/", "https://www.geoapify.com/term-and-conditions",
++  "mollusk", "Mollusk Geocoder", "https://geocoder.mollusk.io/", "https://geocoder.mollusk.io/docs", "https://geocoder.mollusk.io/legal/terms",
+ )
+ 
+ usethis::use_data(batch_limit_reference, overwrite = TRUE)
+diff --git a/data/api_info_reference.rda b/data/api_info_reference.rda
+index 517f1faa699225cf0071abb6d2cc77964de52f95..555c33b69169aa72715ea121c8292808e7ebc247 100644
+GIT binary patch
+literal 1067
+zcmV+`1l0RNT4*^jL0KkKS*@wRa{vNQ|G@wIU(IXJ$xwgizEZ#M|KPv?5CPBxUb_*P
+z$j}CW(M+W9Q`Gf6Mw?K2n^PJ<27%~9Kmas&(w<T21C0#>MwuFD(;zW0KmarbfYTr_
+zCP0x)rcsiQ(vK+h8fX9j0Ay$Y000>SjST}vnHp%*ATcmN05k@G(;zS=K#D+wG7+OD
+zrkPDN^)%6=1R5GL0gy6jp{8mp6AUzEqGPIdm@lGf1^=g`u}dnRPM>CACkIWu_mT(@
+zCybS+@kK^&hP&M8MD(Tj7Rf)V=|c!Wb!@utGKtbwy4#ffQVh+LHJr}kl$T@nU0H}!
+zA+153i7#+LAOs*fB%m{doCuHc;*td+9i4ph2lC_B85;dbu-6<mf?-mJMq<_}dHwT|
+z7nU)0lXu9sEOVD~(*%^lQCimbTXl2O1c8S0Pc&@Bw(6@Z6xA??GO;f+&W2WZA}7!x
+z8@o*lZQx17$`B5KuxZL6H21`)%4MWsT#1t9WMvA<f*4*(l8nXG?uoGl;~7e59;>fN
+z)vkTUz#u@tu?#PB)&tE#Q~92&>>F*OR`ANY@y3a*->;&Y7C0Jbi<!qt&C5tTQAD&T
+zPPipOZSz>G7#DV#BNsq+Az&0JZiWU3Jbo`6_)_IJ`JIYvjCPD{)D<`@AtdU8+PX4q
+zV3NB4*cwJtnIkHhG-?h(CF)+IQCk`+&`)FoD9q$UoFc@YT2ZtO^<cK)B<>>Si<rhR
+zYHrcJ;27p6H1KPrv1H(_Ntq&UsJo8A2$f|Is3n<i(F<PzW(AP<p$LTtgBzfR7!KHY
+zTuF{eh+t-Tc9{^tqfuiKY!{N+@#AgWP3ch22oOcz7#8fn@w|iq1PtNU8It#w;h0@e
+zI<#aN5=pqmImFUbHH9uraz>>tHe^=?3Tdo=q3V99ZztYzFAyPS;5$k1`{UYW+q<H{
+zB<a8{aBub2`oY{{5(r7XsU4BPQ~J{Pg1z|0Nv|{$d!s#A!BX_U7rhlbhhtxUX<i6!
+z7OAGCxCv;6WJD<_5bt33;mjF2&A`ELR*ReiK8M#vhBy)fOEyAEIV<$w6<dQFqJlmE
+zo2h`Ulq$pzf=S)jl2O_zhUOp#PXnDKSln;=;qvj}3?j?f%*>!`R#3hkP}kMtWU&Kx
+zBjz^xXTr~mGk{a9oO|hMCrtz-qe7fSxu_BX7a<dXHwPj)WD@i9UJSz={c}Ya3OR=6
+zMItVARNVP0HMo$PqPnEdt$p%bX;oIDl|^B)iiK86dPhYFNRte47)|s|Njhk?=u(hp
+zT_H#|FxX;%?&z_F<_4%RsSBnRv_8^s1{>UV2$^4SiPrypA=JbjomlER5ZLg~ohs}W
+l1BpooI+M7Pmnk&dnvJ;Lc}~y$A_)J*+>uTcBr9rf+`w*?>Tv)7
+
+literal 1025
+zcmV+c1pfO%T4*^jL0KkKS*|R8*#H7C|G@uxU(IXJ$xwgizEZ#E|KPv?2m#OpI=o9m
+zMt}kuhLmb)`lpo1q39-$Qvm?MGBnAEWMJBAG?^IYjT#zZ0Mi0#pbUnFAPpFe3=xn4
+zB$-VkBxp2D0F5wAh5!IfGGI+H4?yOP8X92$(*kLr42Fgv4H%6K5s(2Cf(XI{WD`>-
+zsivATJx!=+(Vzx_p`h9#hH$Z6s@zwvH%MQ%Ll!@$U(RU=?De})9c)$V{wXjp29k3@
+z$)X*{JE30+x=e*GxQ2bjB4~&>g>y$k2t=b2?3zVM@uvh8${Lf<qHyk{J1j7^$V)W|
+z1OfyE5ekVAl7tcS{PF;t1G4!E_ifHFGyfA|oNKZPg-RZs1(p=J{`ts@iws^OZuu5+
+zM>%gzFG)-#6|HV{w%1KBNEmK2=Zu=Qn!Qr0O%ScysEh_C_g&+iBo~$<ML+t;GAx6G
+zNhMq%(<Zn|$!1fob`ucLhA4F7uv9{VOlKM+5|)!R5J4$yBA2Pf%^zG^s6cM;bZYr(
+z7~l_|LpIt9R}1R4`%PIw-nAvv>p|v5ja$=+!*@@3j`a!%=_L0@`R49#i8X-tE@0^l
+zy_1M2P~Qv;5P5!&EcPX;a(>R$HpV<-8+8Rub&!&EL1wO;n+wub-Wx+Pl;%jvrcD}y
+zkV$!NRH&_n6=;X50hDNRB2DpOCz_OOg6kk2$*UDBM63`%z{)7U!TJ{M4)-x<aHOR(
+zlbI0%#S<3GQVxi14+ywCX*Zup;0>pG5Mm24A${=jI81U(Li0nnd65hlYAi7pz_^z8
+zj~h5~Hzh+%AVD4=E8l_Rc?d`#XAZEvEqU!3g|z~5On@5*FkOL}fqHg_ge|P=NTr>9
+z`rm@?U*R4WYF6!=3#k*Mq&x}X?~lC8;J3SANj-OkmWMB8Zmb<lLO}^P!6UxjDcPIi
+z3iZZ1^g$=#N$SQ5mnFEpbvlmrzPmO<Xt~-~VJsn;5eiBKJXbw%-WfX10KsQw7Pp3+
+z85WQRE-ZwUaJR{DRc#C{iU|0^Zfpf?P^%F5<eghmN}Ony?_vQn*6B$W8_zb|VT4(F
+zx!IHq)s!!jkTd1n$zlfG@0{ZFPg^~@8^WClyM-*0dgvh~8Wio4?NB5HE=q>L-W(9i
+zAeZmjxEY2zdxjKXDCiqm6pLIcaD3JcZ6qeB<(aDc=4&@KbjhP8(jb!}#_4_pNtlU4
+zPI-(cE~J$3t;kZ4X<WjPZeg%ufbi+CzT)##Us4x1R>*yX*cbA+?o=|m)kC-G^anN|
+v?(Ii2f*YN)qqJBJ%1AmCorILJNv8D7<HF<eJKyw(54>H;6yZWbxUu_We6h<M
+
+diff --git a/data/api_key_reference.rda b/data/api_key_reference.rda
+index 4e0f6acf87a748583f3150869fe317571f9a6c41..733a792dbeb69e708b8ea9344cc7bae6c7b1bd10 100644
+GIT binary patch
+literal 370
+zcmV-&0ge7bT4*^jL0KkKS%`l=SO5U?f589$`Tzg}2tYsY{$RiF|KLCX0s*iAIJB_T
+zN$5wZnns!#Gynhq8Vn|Y$RcQy5ra)kn^V-#00000Gyn+|JyR*Bni>FT(+~g+01Y!k
+zQyPg}2FA9QteSA9X($?<rf7V?y=l)>L^^!(T&N&bnTzg>`$z41yOLn0dvr^qM!HhC
+zWq_=}I8sT1OdYl)h-w-_Fm=d~RClMQZrk4<Sdd6ZE&KB!3<l~>(ZWIp)lN9MM2Jwt
+z3NaDaP{aYE5JrQ<)C?yIf{F@O1R?_@;JYY6pkP1<`L#5WSh9}VBtI?*b+QmD$1a+}
+zn#!!m36~K-%kNaYJ@ooFdg_v=<+S2S!P&vwiBCh!E>oA$gpf@Vm&-56-6y0BzT0$!
+zt9Sb0gOw+^RhK~$Y|OgQXr&OI+VMaRxTCzlk*G?iCXcZQXf9(Hq~)J4bjH)b<0}0i
+Q2>-?0kxmpOA|KC|0Nneg5C8xG
+
+literal 353
+zcmV-n0iOOsT4*^jL0KkKSy(L6yZ`{^f589udH?_e2tYsY{$RiF|KLCX0RgZ97|e#L
+z>LW(bnqm)AKmnit4FEDWP&9<e9;3wpKUDNaCJ+IFX_!w`V3-mrY7=NCo}kHy41f$w
+z5roKK(oJv)DpBEzoD}AT0fv?{gJcEyF6rVvUHM_vFadG1_b$0=n<J7qzVubqGJdHA
+zHNlkvHj?N<O(8H~*pN1&X$a2GCIJU?M6<mvWBSqrL@ni&L?@apWwH~362_QO_d{oE
+zrc<a}6%Yc@Aj#%pDu%e{v|(%^fhu#6T}C1eMrDLsOJ4{};`USoFh_X;%GA6rsJSR1
+zk|gbuoTFTED>&Qs7$JcJ0ti*0*9RLT6mtZ<X9SX7=!3t>0puL-gtg@B1Jf~?X+>6Y
+z2ScPpDj9kqmQLFgVqJ5-tz&U8<ddB6vlNHjB{m9?zo+mpH&J&aQ-uiyg3T+y=+u;t
+
+diff --git a/data/api_parameter_reference.rda b/data/api_parameter_reference.rda
+index db0f89d1d25e6deb1b0caf3aafe896e1b229ff8f..2786a05922a6d15a565cdd56d6752bbf0a3a445c 100644
+GIT binary patch
+literal 789
+zcmV+w1M2)jT4*^jL0KkKSr+G$Jpct!|H%LT>4<<6C_pU?-ax<q|L{NnAOHXX&;wrT
+zD;UrT2_;RW^-N6EGGt@`U}|Pl0zXqw2dFuwCQO<zm?kEe1i&GJFe3nwBA%4}NuwYS
+zQKLWr000dDIi@B|nlP9qCYS`kA%ZX?0E$9Jr;yW0h@YZrVIGm70iYTKPg1EQxF|9N
+z>ZmP6y8P9p6izx$Xd-NrY<96jOWB|y3?Ye4AogjVm;5^JP;D743UL2asLlj9!QtD!
+zf+Ct>L%JY<Fn*b-`{O|}a~!~zo>4zRp-=W^ozo57XOLcqb#Ou=PHakZy3$mbo}?FL
+zPnljGt_v$;3(R9NS(s87o%<x%#tjr4O$HG|h)Q>otf*IsC895{_m_(r6N%#2GDPv^
+zb3y<;2p|vwOO5h9rd$R}Ac?|AxEqiFka4g|j7S{9ND_k+G7@tEUsV*ukpDk!b|-}#
+zr_p=1L~ECGjUM=FL+6IpKJr8;*!=s&z(deL_?TphUyK@6gm{b$LX7}bQ@saFT#S}`
+zNKz9yddj0Iu(=L5G1)7C$)rixFE)2n8DJ~}QXSTgnr_S?AbYHk8pJFkRryQGRoguh
+zq8Q{=i&P0!RNGjzgHgMYpMAMNn;;0c!tA>1j6xO7=QX2IQ|Byg0fU-_sbkIqEm|9U
+zKo(#@X-bmVPX8(f8oh+Tnuqga-@i~C)*KGuIjDx!3x&=c>wIbLI!GcQNY8;4$qrK1
+zooW?<hG!nIG9gpoaXnWq-x<U>w<vY5w!klqCq?v3aRF46mEaHrfWLHr&#6xM0<&%a
+zK<jKGIZj8da6_OQ06PtvUL#%&%pl>}wG7m8p}it7%<>oFQcf)><;hE%dPFB(%YMef
+zr~);{`A(8r@_{v&lbt8WP#j2b3v3jcnh}eUnUM;uODK%bR1_rwP?;*C!ds~-fL7Kf
+zg<S2pkt`~Th*<(EJdw7>nh)uFqO>o7Vo(LZBxLSDQDq|0jBI)-0~<(?U<9S0-~H_&
+TRY=;Z|Ha&qP81{sx#Z74Nl8;a
+
+literal 739
+zcmV<90v!E9T4*^jL0KkKS&OjAS^xy)f5`v-=$L>JFaRw~SU|u3|L{Nn06+i%&;vf{
+zD1ZVSzyUH~0Wg>*5Wo?D4qyP8FaVfL69`}kzyd^xl|2X=0iXaG8U~sg8UW@136lT`
+zguyU|0E_@4kcouEO)))2l>DjW)MWKNK+Pj2o}<lD6PPIq9B3D)X@N4=Vod_rRM|-&
+zkYKU4&BhSLnV~`&A%cmBGcl9Y`ifT&nr#m*e$^^Jv><eY&T~aj*9r&LAb>K&#gDJ}
+zg$huL0Y5uw^C3!mP}_0WcVspfq8+XXM5i!QoyL-+!RLbHsh(Gdxv5)f!t!RVbxK1M
+z(~5%ziV-v)E)tdGt(6T5A}_smdSPyWCljx#WT&H!C<<}}RuxCaIYH12ltCDvENKG<
+zg-XH_0L0J&OVOCxLbau5x9lWSHq$ZtUoA#+UxUM^B#b6so0oUXsS{`4*Bwl`04pXj
+zAGPEM(7ei|W%a@ZiyaVc%UmzR1u;Bm`TN?BYu(2~iQz1O)38b059_Gz!b5NyQ2JgS
+zH0{I!N_{Sn8-Ok~ZNphrUm5gDh*u)2_QDlaP8I`5HlN1!ez)KR*#JfSUd*z{tOCir
+zjmlJ7dSXN?tH!f6`)mUjFz@aF(Wwl|?I+2Mx|QqO=u8Qyf4z^d;j|9hj(%cx(GCh3
+z1E@7@_?^TN5CmnJ8YBkt=AVj&cs2K-dz(|=itz9(8vf-A0LC?(aiUca6-h~AECC=m
+zaF7`66V?E*>s^hcM$@J6UFdOA(S8S3ZM%24u&KY_m>AK}hq)p%#oTMHNj3DThMHvG
+z$O3j`y87FKs2JTI=}wYcFam2ZCpu4MsB;VM1el!)MoLW5g;y=KQfHJDB?wTNDzGEA
+zlBp9rWkoI7%2OxzwY8~WmY1@E7+!PxCAFCg#gGy&@{m}xObuWg8yU2cV`v~Gltuo3
+Vyn_&gJ>U}m7ji{7P>_qT$y!7RNJ9Vs
+
+diff --git a/data/batch_limit_reference.rda b/data/batch_limit_reference.rda
+index fde9257dd93f8c5ae9e14a7efdf4512a9dfc8409..edc95773064c084ce4de75a8bf72fb5e8c06437f 100644
+GIT binary patch
+literal 275
+zcmV+u0qp)lT4*^jL0KkKSrCzEB>(`9|HS|MN&o-@2tZ{Z7GS^c{(wY42mk;fumIS!
+zHB5pqm=hBw1Q<*N)6!xHr>JUr1ZlJlOaf#uCYVhb0~FOX$TSTA8UP2WpwI#j9*%5o
+zfI<Q?Na1PLTFFQjk-*OMDK#D6Yq2Gl-!iZuh>(2_w?-N_=jUQLdvtVWBnij>2m%la
+zR7fm{NU{VM>v1#|`MvOmb*N;FGJhxJn|`UFz1T`Vm`sdWjB=4N#!`kmhI213j2urb
+zP>9rx&}K}aZKs3Ds1>9IFc_k@bRN_?lbOsx5p{-I2iW-fjSd11914;75L2_6LQ9{o
+Z2i@A2_XDsWy#fM%7ji{7P>>LjXeF5*Y_b3V
+
+literal 271
+zcmV+q0r37pT4*^jL0KkKSyd}iy#N4*|HS`$N&o-@2tZ{Z7GS^U{(wY42mk;PumIS!
+zH3>3eXu@WuBLrl^G{Z!|ih7w%p)~axW}29qWWq2A!5Ab_Q`6NMq}pm=m`sd}o|*(Q
+zVsGASK1qoKRMQKvqK^hPMwlSwv7S+}`PSr6zTa48hzP#TzC19Vw&lv@s~mU2aFasH
+zl3<1m8w56+2sDLOm?amkzMCcWM6S-N+g3{T{8u&(CR3UOY4^Z>x;28Xm@_bI17p#W
+z8n)<6e=C$Bq%It6;Oj073pNe0I*7~)ce)frTxXaeoe*P<;ua*tPc8yl`l<^cn(=o^
+VPpKv*)q;ZVF64@Ep&+VOrFt8oc7Xr@
+
+diff --git a/data/min_time_reference.rda b/data/min_time_reference.rda
+index b0e82098c2f56d3709168425cbdcdc049cb20cfc..ad522970e6f7e5311641974695c1427ed193b6db 100644
+GIT binary patch
+literal 416
+zcmV;R0bl+?T4*^jL0KkKSt+Q2{r~{(|NZ~_UIBPxYe0p7HbB4c{`f)w1TX*r0AK(h
+zAP7MLumM<5h}4mYGynh^0002c88QPQwFeC}!3>6)WMsktrhqV-G|7Mj4Fr)96ZKQ}
+zqY`9>k5I%706k1K8%gRg#L5{Ie^bO6N_JLWilLC8R_1OtC#oqKJG4m(40n06aK#8#
+zvgfleKYY(shgV!F%=bSpC|5%XrV?Q+Vo8LSv^aTSfKg=zK##jGn+T4_HSJ7f%>~x6
+zg{%#c97~9yE1+Bth!6uVeOY8mP=oxkeR$=<8lLOhXt0>W-DekJ)N-=3<}cLDP4`vd
+zW6qtl$+U??paF3Rr9Ap0Rqa>r#`35KsVWd&YlDc^2EJW_E|CKRw6y60kA8yQPD@Z&
+z1#V3fc<<oYV#8J@qIc^Udi~rhP150q9^n+C4tQ_J4%tjnvV6F9?UiC5XmJw|ZnFX6
+zbQOM_F)|8L@ybN^BB`Va8@MU_2&bwPD6$LZs%LR<1E&UP7t~f|07p6l^F(4d@pmLs
+Kg$V+hh#%m*9<hM{
+
+literal 404
+zcmV;F0c-w3T4*^jL0KkKS(rx^Q2+qpfBpY^UIBPxYe0p7HbB4U{`f)w1TX*r0AK(h
+zAP7K#umM<*5vrIGra%Ay0MOBzMu5l~8UQ%SlSUz?h5~3}XwxPjWMMRErVwPpNT!Nx
+zo`fcYKobPP85ob$3F=~c8Af`NUu5tGQ^xgWFjBHag>JilY*Xn09d_iQ3#pB(WZ{B9
+zsAb<po%&`u?jOgOwdTh2$yBU{h)&2_;FBRNpy1+WNdqw>0!Lpnh?6s!ZbgO~MbJ_r
+zrwBr1h`_{&2w)~MfOrl&*~JM%j!}kNny6^a>C6`%Z1{EWh_S`S-d@3q2kjnAG@b;?
+z1c_9XA%x@zEbHh-ThhAZsYNG<r2?kT9R^gg*_j2x31_=e=jN2ZT!svmU;_GAoTU`J
+zH**>|Zs<m;#vZ??8qOv&_4Eh|0Op-AzDppgyJidbr>O(ZItYMbW=mDTj{}Al0%1=%
+y96G9LlAy(kZ_*8=bgu#a_13pGFjlL4gW6j>TrIWN$B@H+#oUoj6eK1Q#Z*8^yRxtV
+
+diff --git a/man/api_parameter_reference.Rd b/man/api_parameter_reference.Rd
+index 5a70d0c..4f4243c 100644
+--- a/man/api_parameter_reference.Rd
++++ b/man/api_parameter_reference.Rd
+@@ -55,6 +55,7 @@ The API documentation for each service is linked to below:
+ \item \href{https://developer.mapquest.com/documentation/api/geocoding}{MapQuest}
+ \item \href{https://learn.microsoft.com/en-us/bingmaps/rest-services/locations/}{Bing}
+ \item \href{https://apidocs.geoapify.com/docs/geocoding/api/}{Geoapify}
++\item \href{https://geocoder.mollusk.io/docs}{Mollusk Geocoder}
+ }
+ }
+ \seealso{
+diff --git a/man/geo.Rd b/man/geo.Rd
+index 1826683..51b6054 100644
+--- a/man/geo.Rd
++++ b/man/geo.Rd
+@@ -65,6 +65,7 @@ Do not combine with the address component arguments below
+ \item \code{"mapquest"}: \href{https://developer.mapquest.com/documentation/api/geocoding}{MapQuest}.  Batch geocoding is supported. Store an API key in the environmental variable \code{"MAPQUEST_API_KEY"}.
+ \item \code{"bing"}: \href{https://learn.microsoft.com/en-us/bingmaps/rest-services/locations/}{Bing}.  Batch geocoding is supported, but must be explicitly called with \code{mode = "batch"}. Store an API key in the environmental variable \code{"BINGMAPS_API_KEY"}.
+ \item \code{"geoapify"}: \href{https://www.geoapify.com/geocoding-api}{Geoapify}.   Store an API key in the environmental variable \code{"GEOAPIFY_KEY"}.
++\item \code{"mollusk"}: \href{https://geocoder.mollusk.io/}{Mollusk Geocoder}. Geographic coverage is limited to the United States. Batch geocoding is supported. Store an API key in the environmental variable \code{"MOLLUSK_API_KEY"}.
+ }}
+ 
+ \item{lat}{latitude column name. Can be quoted or unquoted (ie. \code{lat} or \code{"lat"}).}
+diff --git a/man/min_time_reference.Rd b/man/min_time_reference.Rd
+index aa7accf..5440071 100644
+--- a/man/min_time_reference.Rd
++++ b/man/min_time_reference.Rd
+@@ -37,6 +37,7 @@ Links to the usage policies of each geocoding service are below:
+ \item \href{https://developer.mapquest.com/plans/}{MapQuest}
+ \item \href{https://learn.microsoft.com/en-us/bingmaps/spatial-data-services/geocode-and-data-source-limits}{Bing}
+ \item \href{https://www.geoapify.com/term-and-conditions}{Geoapify}
++\item \href{https://geocoder.mollusk.io/legal/terms}{Mollusk Geocoder}
+ }
+ }
+ \seealso{
+diff --git a/man/reverse_geo.Rd b/man/reverse_geo.Rd
+index 319e68d..099ef01 100644
+--- a/man/reverse_geo.Rd
++++ b/man/reverse_geo.Rd
+@@ -46,6 +46,7 @@ reverse_geo(
+ \item \code{"mapquest"}: \href{https://developer.mapquest.com/documentation/api/geocoding}{MapQuest}.  Batch geocoding is supported. Store an API key in the environmental variable \code{"MAPQUEST_API_KEY"}.
+ \item \code{"bing"}: \href{https://learn.microsoft.com/en-us/bingmaps/rest-services/locations/}{Bing}.  Batch geocoding is supported, but must be explicitly called with \code{mode = "batch"}. Store an API key in the environmental variable \code{"BINGMAPS_API_KEY"}.
+ \item \code{"geoapify"}: \href{https://www.geoapify.com/geocoding-api}{Geoapify}.   Store an API key in the environmental variable \code{"GEOAPIFY_KEY"}.
++\item \code{"mollusk"}: \href{https://geocoder.mollusk.io/}{Mollusk Geocoder}. Geographic coverage is limited to the United States. Batch geocoding is supported. Store an API key in the environmental variable \code{"MOLLUSK_API_KEY"}.
+ }}
+ 
+ \item{address}{name of the address column (in the output data)}
+diff --git a/tests/testthat/test-mollusk.R b/tests/testthat/test-mollusk.R
+new file mode 100644
+index 0000000..0242b33
+--- /dev/null
++++ b/tests/testthat/test-mollusk.R
+@@ -0,0 +1,174 @@
++## Tests of the Mollusk Geocoder method that make no HTTP query
++## (the httr calls are replaced with local stand-ins)
++
++mollusk_ok_json <- '{"request_id":"r","result":{"code":"OK","accuracy":"rooftop","lat":30.000203,"lon":-139.998951,
++  "confidence":0.95,"county_fips":"99001","parcel_id":"99001.12-0034","address":{"house_number":"10","street":"Main St",
++  "city":"Springfield","state":"ZZ","zip":"00001","formatted":"10 Main St, Springfield, ZZ 00001"},"corrections":[],
++  "notes":["zip_corrected"]},"data_version":"2026m12d","code_version":"0.1.0","attribution":["Public parcel, building footprint and address data"]}'
++
++mollusk_no_match_json <- '{"request_id":"r","result":{"code":"NO_MATCH","confidence":0,"notes":["unknown_city"],
++  "address":{"street":"Nowhere Rd"}},"data_version":"d","code_version":"c","attribution":["a"]}'
++
++mollusk_response <- function(url, body, status = 200L, headers = list()) {
++  structure(
++    list(
++      url = url, status_code = status,
++      headers = structure(c(list(`content-type` = "application/json"), headers), class = c("insensitive", "list")),
++      content = charToRaw(body), request = list(url = url)
++    ),
++    class = "response"
++  )
++}
++
++test_that("mollusk reference data", {
++  expect_equal(get_setting_value(tidygeocoder::api_key_reference, "mollusk", "env_var"), "MOLLUSK_API_KEY")
++  expect_equal(get_batch_limit("mollusk"), 10000)
++  expect_true("mollusk" %in% names(tidygeocoder:::batch_func_map))
++  expect_true("mollusk" %in% names(tidygeocoder:::reverse_batch_func_map))
++  expect_equal(get_api_url("mollusk"), "https://geocoder.mollusk.io/v1/geocode")
++  expect_equal(get_api_url("mollusk", reverse = TRUE), "https://geocoder.mollusk.io/v1/reverse")
++  expect_equal(get_mollusk_url(batch = TRUE), "https://geocoder.mollusk.io/v1/geocode/bulk")
++})
++
++test_that("mollusk query parameters", {
++  q <- get_api_query("mollusk", list(street = "10 Main St", city = "Springfield", state = "ZZ", postalcode = "00001", api_key = "k"))
++  expect_equal(q, list(street = "10 Main St", city = "Springfield", state = "ZZ", zip = "00001", mollusk_api_key = "k"))
++  # country and limit have no Mollusk parameter
++  expect_equal(get_api_query("mollusk", list(address = "x", country = "US", limit = 1)), list(address = "x"))
++})
++
++test_that("mollusk no_query", {
++  res <- geo(c("10 Main St, Springfield, ZZ", "20 Oak Ave, Springfield, ZZ"), method = "mollusk", no_query = TRUE)
++  expect_equal(nrow(res), 2)
++  expect_true(all(is.na(res$lat)))
++  rev <- reverse_geo(lat = c(30, 31), long = c(-97, -98), method = "mollusk", no_query = TRUE)
++  expect_equal(nrow(rev), 2)
++})
++
++test_that("mollusk single results", {
++  r <- extract_results("mollusk", jsonlite::fromJSON(mollusk_ok_json), full_results = TRUE)
++  expect_equal(r[[1]], 30.000203)
++  expect_equal(r[[2]], -139.998951)
++  expect_equal(r$code, "OK")
++  expect_equal(r$accuracy, "rooftop")
++  expect_equal(r$address.formatted, "10 Main St, Springfield, ZZ 00001")
++  expect_equal(r$notes[[1]], "zip_corrected")
++
++  short <- extract_results("mollusk", jsonlite::fromJSON(mollusk_ok_json), full_results = FALSE)
++  expect_equal(ncol(short), 2)
++
++  na <- extract_results("mollusk", jsonlite::fromJSON(mollusk_no_match_json), full_results = TRUE)
++  expect_true(is.na(na[[1]]))
++})
++
++test_that("mollusk reverse results", {
++  r <- extract_reverse_results("mollusk", jsonlite::fromJSON(mollusk_ok_json), full_results = TRUE)
++  expect_equal(r[[1]], "10 Main St, Springfield, ZZ 00001")
++  expect_equal(r$mollusk_lat, 30.000203) # lat/lon of the answer are prefixed
++  expect_false("address.formatted" %in% names(r))
++  na <- extract_reverse_results("mollusk", jsonlite::fromJSON(mollusk_no_match_json))
++  expect_true(is.na(na[[1]]))
++})
++
++test_that("mollusk errors are shown", {
++  expect_message(
++    extract_errors_from_results("mollusk", '{"error":{"code":"invalid_key","message":"Send a valid API key.","request_id":"r"}}', FALSE),
++    "invalid_key: Send a valid API key."
++  )
++})
++
++test_that("mollusk sends the key in the Authorization header, not in the URL", {
++  skip_if_not(utils::packageVersion("testthat") >= "3.1.7")
++  seen <- NULL
++  Sys.setenv(MOLLUSK_API_KEY = "mgk_test_abc")
++  testthat::local_mocked_bindings(
++    GET = function(url, ..., query = list()) {
++      seen <<- list(url = url, query = query, config = list(...))
++      mollusk_response(url, mollusk_ok_json)
++    },
++    .package = "httr"
++  )
++  res <- geo("10 Main St, Springfield, ZZ 00001", method = "mollusk", full_results = TRUE)
++  expect_equal(res$lat, 30.000203)
++  expect_equal(res$code, "OK")
++  expect_equal(seen$url, "https://geocoder.mollusk.io/v1/geocode")
++  expect_equal(seen$query, list(address = "10 Main St, Springfield, ZZ 00001"))
++  expect_equal(seen$config[[1]]$headers[["Authorization"]], "Bearer mgk_test_abc")
++})
++
++test_that("mollusk batch geocoding", {
++  skip_if_not(utils::packageVersion("testthat") >= "3.1.7")
++  Sys.setenv(MOLLUSK_API_KEY = "mgk_test_abc")
++  calls <- list()
++  testthat::local_mocked_bindings(
++    POST = function(url, ..., body = NULL, encode = NULL) {
++      calls[[length(calls) + 1]] <<- list(url = url, body = body, config = list(...))
++      items <- body$addresses
++      results <- lapply(seq_along(items), function(i) {
++        a <- items[[i]]
++        text <- if (is.null(a$address)) a$street else a$address
++        if (grepl("Nowhere", text)) {
++          return(list(index = i - 1, id = a$id, code = "NO_MATCH", confidence = 0))
++        }
++        if (grepl("slow", text) && length(calls) == 1) {
++          return(list(index = i - 1, id = a$id, error = list(code = "not_answered", message = "again")))
++        }
++        list(
++          index = i - 1, id = a$id, code = "OK", accuracy = "rooftop", lat = 30 + i / 1000, lon = -140,
++          confidence = 0.9, address = list(formatted = toupper(text)), corrections = list()
++        )
++      })
++      json <- jsonlite::toJSON(list(request_id = "r", results = results, attribution = list("a")), auto_unbox = TRUE)
++      mollusk_response(url, as.character(json), headers = list(`x-ratelimit-limit` = "100000"))
++    },
++    .package = "httr"
++  )
++  addrs <- c("10 Main St, Springfield, ZZ", "1 Nowhere Rd, Springfield, ZZ", "3 slow St, Springfield, ZZ")
++  res <- geo(addrs, method = "mollusk", full_results = TRUE, mode = "batch")
++  expect_equal(nrow(res), 3)
++  expect_equal(res$lat[1], 30.001)
++  expect_true(is.na(res$lat[2]))
++  expect_equal(res$code[2], "NO_MATCH")
++  expect_equal(res$address.formatted[3], "3 SLOW ST, SPRINGFIELD, ZZ")
++  expect_equal(length(calls), 2) # the not_answered item is sent once more
++  expect_equal(calls[[1]]$url, "https://geocoder.mollusk.io/v1/geocode/bulk")
++  expect_equal(calls[[1]]$body$addresses[[1]], list(id = 0, address = "10 Main St, Springfield, ZZ"))
++  expect_equal(calls[[1]]$config[[1]]$headers[["Authorization"]], "Bearer mgk_test_abc")
++  expect_equal(length(calls[[2]]$body$addresses), 1)
++
++  # address components are renamed to the API's names (postalcode -> zip)
++  calls <- list()
++  res2 <- geo(street = c("10 Main St", "20 Oak Ave"), postalcode = c("00001", NA), method = "mollusk", mode = "batch")
++  expect_equal(calls[[1]]$body$addresses[[1]], list(id = 0, street = "10 Main St", zip = "00001"))
++  expect_equal(calls[[1]]$body$addresses[[2]], list(id = 1, street = "20 Oak Ave"))
++})
++
++test_that("mollusk reverse batch geocoding and a 429", {
++  skip_if_not(utils::packageVersion("testthat") >= "3.1.7")
++  Sys.setenv(MOLLUSK_API_KEY = "mgk_test_abc")
++  n <- 0
++  testthat::local_mocked_bindings(
++    POST = function(url, ..., body = NULL, encode = NULL) {
++      n <<- n + 1
++      if (n == 1) {
++        return(mollusk_response(url, '{"error":{"code":"rate_limited","message":"m","request_id":"r"}}', 429L, list(`retry-after` = "0")))
++      }
++      results <- lapply(seq_along(body$points), function(i) {
++        p <- body$points[[i]]
++        list(index = i - 1, id = p$id, code = "OK", accuracy = "inside_parcel", lat = p$lat, lon = p$lon, confidence = 1,
++             address = list(formatted = paste("ADDRESS", i)), corrections = list())
++      })
++      json <- jsonlite::toJSON(list(request_id = "r", results = results, attribution = list("a")), auto_unbox = TRUE, digits = NA)
++      mollusk_response(url, as.character(json))
++    },
++    .package = "httr"
++  )
++  res <- reverse_geo(lat = c(30.1, 30.2), long = c(-97.1, -97.2), method = "mollusk", mode = "batch",
++                     full_results = TRUE, custom_query = list(inside_parcel = TRUE))
++  expect_equal(n, 2)
++  expect_equal(res$address, c("ADDRESS 1", "ADDRESS 2"))
++  expect_equal(res$accuracy, c("inside_parcel", "inside_parcel"))
++  expect_equal(res$mollusk_lat, c(30.1, 30.2))
++})
++
++Sys.unsetenv("MOLLUSK_API_KEY")
+-- 
+2.43.0
+

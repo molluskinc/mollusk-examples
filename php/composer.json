@@ -1,0 +1,49 @@
+{
+    "name": "mollusk-inc/geocoder-php-provider",
+    "type": "library",
+    "description": "Mollusk Geocoder provider for Geocoder PHP: forward, reverse and bulk geocoding of US addresses",
+    "keywords": ["geocoder", "geocoding", "geocoder-php", "mollusk", "reverse geocoding", "us addresses"],
+    "homepage": "https://geocoder.mollusk.io/docs",
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "Mollusk, Inc.",
+            "homepage": "https://geocoder.mollusk.io"
+        }
+    ],
+    "require": {
+        "php": "^8.0",
+        "geocoder-php/common-http": "^4.6",
+        "psr/http-client": "^1.0",
+        "symfony/http-client": "^8.2",
+        "willdurand/geocoder": "^4.0|^5.0"
+    },
+    "provide": {
+        "geocoder-php/provider-implementation": "1.0"
+    },
+    "require-dev": {
+        "nyholm/psr7": "^1.8",
+        "php-http/mock-client": "^1.6",
+        "phpunit/phpunit": "^9.6 || ^10.5"
+    },
+    "autoload": {
+        "psr-4": {
+            "Mollusk\\Geocoder\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Mollusk\\Geocoder\\Tests\\": "tests/"
+        }
+    },
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": {
+            "php-http/discovery": true
+        }
+    },
+    "minimum-stability": "stable",
+    "scripts": {
+        "test": "vendor/bin/phpunit"
+    }
+}
