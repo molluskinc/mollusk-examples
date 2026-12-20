@@ -1,0 +1,42 @@
+name: leaflet
+
+on:
+  push:
+    branches: [main]
+    paths: ["leaflet/**", ".github/workflows/leaflet.yml"]
+  pull_request:
+    paths: ["leaflet/**", ".github/workflows/leaflet.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    name: Node server and page (lint, mock-fixture tests)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: leaflet/node
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+
+  python:
+    name: Flask server (lint, mock-fixture tests)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: leaflet/python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check . && ruff format --check .
+      - run: python -m pytest tests

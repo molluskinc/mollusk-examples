@@ -1,0 +1,7 @@
+{
+  "_about": "Answers of GET /v1/geocode?candidate_id= for the tests, by candidate_id. Invented addresses in the made-up state ZZ; shaped like the API's answers (https://geocoder.mollusk.io/openapi.yaml).",
+  "c_rooftop": {"request_id": "r1", "result": {"code": "OK", "accuracy": "rooftop", "lat": 30.000203, "lon": -139.998951, "confidence": 0.95, "address": {"house_number": "10", "street": "Main St", "city": "Springfield", "state": "ZZ", "zip": "00001", "formatted": "10 Main St, Springfield, ZZ 00001"}, "corrections": []}},
+  "c_zip": {"request_id": "r2", "result": {"code": "APPROXIMATE", "accuracy": "zip", "lat": 30.01, "lon": -139.99, "confidence": 0.5, "address": {"city": "Springfield", "state": "ZZ", "zip": "00001", "formatted": "Springfield, ZZ 00001"}, "corrections": []}},
+  "c_ambiguous": {"request_id": "r3", "result": {"code": "AMBIGUOUS", "confidence": 0}},
+  "c_nomatch": {"request_id": "r4", "result": {"code": "NO_MATCH", "confidence": 0}}
+}
