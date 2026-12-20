@@ -1,0 +1,21 @@
+{
+  "name": "mollusk-leaflet-example",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Address autocomplete and geocoding on a Leaflet map, with the secret key kept on the server.",
+  "license": "MIT",
+  "engines": { "node": ">=20.12" },
+  "scripts": {
+    "start": "node server.js",
+    "lint": "cd .. && eslint --config node/eslint.config.js .",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "express": "5.1.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "eslint": "9.39.5",
+    "globals": "16.5.0"
+  }
+}
