@@ -1,0 +1,46 @@
+name: spreadsheet-to-map
+
+on:
+  push:
+    branches: [main]
+    paths: ["spreadsheet-to-map/**", ".github/workflows/spreadsheet-to-map.yml"]
+  pull_request:
+    paths: ["spreadsheet-to-map/**", ".github/workflows/spreadsheet-to-map.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.13"]
+    defaults:
+      run:
+        working-directory: spreadsheet-to-map
+    env:
+      MOLLUSK_API_KEY: "" # mock mode only: no keys in CI
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check . && ruff format --check .
+      - run: python -m pytest tests
+      - run: python geocode_to_map.py data/public_facilities.csv --out "$RUNNER_TEMP/s2m" --mock
+
+  apps-script:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: spreadsheet-to-map
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node google-sheets/test.js
