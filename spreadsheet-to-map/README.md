@@ -46,24 +46,29 @@ Each answered row is one record of your plan; 302 rows fit in the free plan.
 Your own file: any CSV with a unique `id` column and either `address` + `city` + `state` + `zip` or a one-line
 `address` (use `--id-column` for another id column name).
 
-## The committed results are MOCK results
+## The committed results
 
-`results/public_facilities.MOCK.*` were made with **invented answers**, not by the geocoder:
+`results/public_facilities.results.csv`, `.geojson` and `.map.html` are real Mollusk Geocoder results:
+`geocode_to_map.py` (this directory, as committed) run on `data/public_facilities.csv` against the live API on
+**2026-12-20** (Mollusk data release `2026m13f`), with the command above. Nothing in them was edited by hand.
+The input is the USGS public-domain sample above.
+
+All 302 rows got a point: 289 `OK` and 13 `APPROXIMATE` (`geo_accuracy`: 199 `rooftop`, 46 `address_point`,
+43 `range`, 1 `parcel`, 1 `street`, 11 `zip`, 1 `city`). Check `geo_accuracy` and `geo_confidence` before you
+treat a point as the building: an `APPROXIMATE` answer is a street, ZIP or city centre.
+
+## Mock mode
 
 ```sh
-python geocode_to_map.py data/public_facilities.csv --out results/public_facilities.MOCK --mock
+python geocode_to_map.py data/public_facilities.csv --out /tmp/public_facilities.MOCK --mock
 ```
 
-`--mock` (`mock.py`) answers from a local fake server: no key, no network. Every point is placed in an invented
-test area around 30° N, 140° W in the open Pacific, so a mock point can never be mistaken for a real location;
-every row of the results CSV says `MOCK: invented answer from mock.py, not a geocoding result` in its `note`
-column, the GeoJSON has a top-level `"mock"` member, and the map page has a yellow MOCK DATA banner. Which rows
-get which answer depends only on the row number (every 25th NO_MATCH, every 40th APPROXIMATE at ZIP level, every
-50th not answered on the first try). They show the shape of the output, not the geocoder's quality. A run with a
-real key will replace them.
-
-Alt text for the map: "Map of 290 geocoded rows (mock points in an invented test area)" for the mock run; the
-page sets it from the run ("Map of N geocoded rows").
+`--mock` (`mock.py`) answers from a local fake server: no key, no network. It is what the tests and CI use. Every
+point is placed in an invented test area around 30° N, 140° W in the open Pacific, so a mock point can never be
+mistaken for a real location; every row of a mock results CSV says
+`MOCK: invented answer from mock.py, not a geocoding result` in its `note` column, the GeoJSON has a top-level
+`"mock"` member, and the map page has a yellow MOCK DATA banner. Mock answers show the shape of the output, not
+the geocoder's quality.
 
 ## Google Sheets
 
@@ -84,5 +89,5 @@ pip install -r requirements-dev.txt
 ruff check . && ruff format --check . && python -m pytest tests && node google-sheets/test.js
 ```
 
-The tests run the script against the mock only and fail when the committed MOCK results differ from what a mock
-run produces.
+The tests run the script against the mock only, and check that the committed real results match the sample row
+for row and hold no key.

@@ -1,10 +1,11 @@
-"""Mock-only tests: no key, no network. They check the script's promises and that the committed MOCK results
-are exactly what a mock run produces today."""
+"""Mock-only tests: no key, no network. They check the script's promises with mock runs, and that the committed
+results (a real run, see README.md) match the sample row for row and hold no key."""
 
 from __future__ import annotations
 
 import csv
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ from mock import MockServer, mock_client
 
 HERE = Path(__file__).resolve().parent.parent
 SAMPLE = HERE / "data" / "public_facilities.csv"
-COMMITTED = HERE / "results" / "public_facilities.MOCK"
+COMMITTED = HERE / "results" / "public_facilities"
 
 
 @pytest.fixture()
@@ -77,12 +78,22 @@ def test_map_is_labelled_mock_and_escapes_its_data(out):
     assert "</script>" not in page.split("const data = ", 1)[1].split(";\n", 1)[0]
 
 
-def test_committed_mock_results_are_up_to_date(out):
-    run(SAMPLE, out, "id", mock_client(), mock=True)
+def test_committed_results_are_a_real_run_of_the_sample():
+    src = rows(SAMPLE)
+    res = rows(COMMITTED.with_name(COMMITTED.name + ".results.csv"))
+    assert [x["id"] for x in res] == [x["id"] for x in src]
+    for s, r in zip(src, res, strict=True):
+        assert {k: r[k] for k in s} == s
+        assert "note" not in r  # a real run has no mock note
+        if r["geo_code"] in ("OK", "APPROXIMATE"):
+            assert -90 <= float(r["geo_lat"]) <= 90 and -180 <= float(r["geo_lon"]) <= 180
+    fc = json.loads(COMMITTED.with_name(COMMITTED.name + ".geojson").read_text(encoding="utf-8"))
+    assert "mock" not in fc and len(fc["features"]) == len(src)
+    page = COMMITTED.with_name(COMMITTED.name + ".map.html").read_text(encoding="utf-8")
+    assert "MOCK DATA" not in page and "Geocoded with Mollusk Geocoder." in page
     for suffix in (".results.csv", ".geojson", ".map.html"):
-        got = out.with_name(out.name + suffix).read_text()
-        want = COMMITTED.with_name(COMMITTED.name + suffix).read_text()
-        assert got == want, f"results/public_facilities.MOCK{suffix} is stale: run the command in README.md"
+        text = COMMITTED.with_name(COMMITTED.name + suffix).read_text(encoding="utf-8")
+        assert not re.search(r"mgk_(live|test)_", text), f"an API key in results/public_facilities{suffix}"
 
 
 def test_errors_are_kept(tmp_path):
