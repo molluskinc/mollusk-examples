@@ -4,7 +4,7 @@ A small web page with a US address box and a map. As someone types, the Mollusk 
 
 The guide that walks through it: https://geocoder.mollusk.io/guides/leaflet-geocoding
 
-- `public/`: the page (`index.html`, `map.js`, `style.css`). Leaflet 1.9.4 and the widget 1.1.0 load from their CDNs, pinned with Subresource Integrity.
+- `public/`: the page (`index.html`, `map.js`, `style.css`). Leaflet 1.9.4 and the widget 1.2.1 load from their CDNs, pinned with Subresource Integrity.
 - `node/server.js`: the server in Node with Express.
 - `python/app.py`: the same server in Python with Flask. Use either one.
 - `.env.example`: the settings both servers read.
